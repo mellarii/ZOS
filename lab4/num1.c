@@ -1,36 +1,52 @@
-#define _POSIX_C_SOURCE 200809L
+#define _GNU_SOURCE
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-#include <fcntl.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
 #include <time.h>
-#include <stdatomic.h>
 #include <sys/file.h>
-#include <sys/mman.h>
-#include <sys/stat.h>
+#include <sys/shm.h>
+#include "message.h"
 
-#define SHM_NAME "/pract4_shmem"
-#define LOCK_FILE "/tmp/pract4_sender.lock"
-#define MSG_SIZE 128
+#define LOCK_PATH "./sender.lock"
+#define DATA_LOCK_PATH "./ipc.lock"
 
-typedef struct {
-    atomic_uint seq;
-    char message[MSG_SIZE];
-} shared_data;
+static volatile sig_atomic_t running = 1;
+
+void on_signal(int signum) {
+    (void)signum;
+    running = 0;
+}
+
+void get_time(char *buffer, size_t size) {
+    time_t now = time(NULL);
+    struct tm *timeinfo = localtime(&now);
+    strftime(buffer, size, "%H:%M:%S", timeinfo);
+}
 
 int main(void) {
-    int lock_fd = open(LOCK_FILE, O_CREAT | O_RDWR, 0666);
-    if (lock_fd < 0) {
-        perror("open lock");
+    if (signal(SIGINT, on_signal) == SIG_ERR) {
+        perror("signal(SIGINT)");
+        return 1;
+    }
+    if (signal(SIGTERM, on_signal) == SIG_ERR) {
+        perror("signal(SIGTERM)");
         return 1;
     }
 
-    if (flock(lock_fd, LOCK_EX | LOCK_NB) < 0) {
+    int lock_fd = open(LOCK_PATH, O_CREAT | O_RDWR, 0666);
+    if (lock_fd == -1) {
+        perror("open " LOCK_PATH);
+        return 1;
+    }
+
+    if (flock(lock_fd, LOCK_EX | LOCK_NB) == -1) {
         if (errno == EWOULDBLOCK) {
-            printf("First programm is almost worked.\n");
+            printf("sender is already running\n");
         } else {
             perror("flock");
         }
@@ -38,45 +54,80 @@ int main(void) {
         return 1;
     }
 
-    int shm_fd = shm_open(SHM_NAME, O_CREAT | O_RDWR, 0666);
-    if (shm_fd < 0) {
-        perror("shm_open");
+    int data_fd = open(DATA_LOCK_PATH, O_CREAT | O_RDWR, 0666);
+    if (data_fd == -1) {
+        perror("open " DATA_LOCK_PATH);
+        close(lock_fd);
         return 1;
     }
 
-    if (ftruncate(shm_fd, sizeof(shared_data)) < 0) {
-        perror("ftruncate");
+    int shm_id = shmget(SHM_KEY, sizeof(msg_t), PERMS | IPC_CREAT | IPC_EXCL);
+    if (shm_id == -1) {
+        perror("shmget");
+        close(data_fd);
+        close(lock_fd);
         return 1;
     }
 
-    shared_data *shm = mmap(NULL, sizeof(shared_data),
-                            PROT_READ | PROT_WRITE, MAP_SHARED, shm_fd, 0);
-    if (shm == MAP_FAILED) {
-        perror("mmap");
+    msg_t *msg = shmat(shm_id, NULL, 0);
+    if (msg == (void *)-1) {
+        perror("shmat");
+        shmctl(shm_id, IPC_RMID, NULL);
+        close(data_fd);
+        close(lock_fd);
         return 1;
     }
 
-    atomic_store_explicit(&shm->seq, 0, memory_order_relaxed);
-    shm->message[0] = '\0';
+    msg->kind = MSG_KIND_EMPTY;
+    msg->text[0] = '\0';
 
-    for (;;) {
-        time_t now = time(NULL);
-        struct tm tm_now;
-        localtime_r(&now, &tm_now);
+    while (running) {
+        if (flock(data_fd, LOCK_EX) == -1) {
+            if (errno == EINTR) {
+                continue;
+            }
+            perror("flock data");
+            break;
+        }
 
-        char timebuf[64];
-        strftime(timebuf, sizeof(timebuf), "%Y-%m-%d %H:%M:%S", &tm_now);
+        if (running && msg->kind == MSG_KIND_EMPTY) {
+            char timebuf[64];
+            get_time(timebuf, sizeof(timebuf));
+            snprintf(msg->text, MAX_TEXT, "message at %s, pid=%d", timebuf, (int)getpid());
+            msg->kind = MSG_KIND_STRING;
+            printf("sent: %s\n", msg->text);
+            fflush(stdout);
+        }
 
-        unsigned seq = atomic_load_explicit(&shm->seq, memory_order_relaxed);
-        atomic_store_explicit(&shm->seq, seq + 1, memory_order_relaxed);
-
-        snprintf(shm->message, MSG_SIZE, "time=%s pid=%d",
-                 timebuf, (int)getpid());
-
-        atomic_store_explicit(&shm->seq, seq + 2, memory_order_release);
+        if (flock(data_fd, LOCK_UN) == -1) {
+            perror("flock data unlock");
+            break;
+        }
 
         sleep(1);
     }
 
+    if (flock(data_fd, LOCK_EX) == -1) {
+        perror("flock finish");
+    } else {
+        msg->kind = MSG_KIND_FINISH;
+        if (flock(data_fd, LOCK_UN) == -1) {
+            perror("flock finish unlock");
+        }
+    }
+
+    if (shmdt(msg) == -1) {
+        perror("shmdt");
+    }
+    if (shmctl(shm_id, IPC_RMID, NULL) == -1) {
+        perror("shmctl");
+    }
+    close(data_fd);
+    flock(lock_fd, LOCK_UN);
+    close(lock_fd);
+    unlink(DATA_LOCK_PATH);
+    unlink(LOCK_PATH);
+
+    printf("sender stopped, pid=%d\n", (int)getpid());
     return 0;
 }
