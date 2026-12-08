@@ -36,7 +36,7 @@ void* reader_thread(void* arg) {
     char local_buf[ARRAY_SIZE];
 
     pthread_mutex_lock(&mutex);
-    strncpy(local_buf, shared_array, ARRAY_SIZE);
+    snprintf(local_buf, sizeof(local_buf), "%s", shared_array);
     pthread_mutex_unlock(&mutex);
 
     long tid = syscall(SYS_gettid);
