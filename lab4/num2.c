@@ -31,6 +31,7 @@ int main(void) {
     int shm_id = -1;
     msg_t *msg = NULL;
 
+    printf("waiting for sender...\n");
     for (;;) {
         shm_id = shmget(SHM_KEY, sizeof(msg_t), 0);
         if (shm_id == -1) {
