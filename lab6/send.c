@@ -61,10 +61,10 @@ int main(void) {
         return 1;
     }
 
-    union semun init_value;
-    init_value.val = 1;
-    if (semctl(sem_id, 0, SETVAL, init_value) == -1) {
-        perror("semctl SETVAL");
+    /* a fresh semaphore is created with value 0, bring it up to 1 */
+    struct sembuf init_op = {0, 1, SEM_UNDO};
+    if (semop(sem_id, &init_op, 1) == -1) {
+        perror("semop init");
         semctl(sem_id, 0, IPC_RMID);
         close(lock_fd);
         return 1;
