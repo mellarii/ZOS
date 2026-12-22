@@ -1,8 +1,8 @@
 CC = gcc
 CFLAGS = -Wall -Wextra -O2 -std=c11
-LDLIBS = -lrt
+LDLIBS = -lrt -pthread
 
-all: send read
+all: send read sem
 
 send: send.c message.h
 	$(CC) $(CFLAGS) -o $@ $< $(LDLIBS)
@@ -10,7 +10,10 @@ send: send.c message.h
 read: read.c message.h
 	$(CC) $(CFLAGS) -o $@ $< $(LDLIBS)
 
+sem: sem.c
+	$(CC) $(CFLAGS) -o $@ $< $(LDLIBS)
+
 clean:
-	rm -f send read
+	rm -f send read sem
 
 .PHONY: all clean

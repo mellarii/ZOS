@@ -116,7 +116,7 @@ int main(void) {
             break;
         }
 
-        sleep(1);
+        sleep(3);
     }
 
     /* notify the reader that the sender is going away */
